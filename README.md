@@ -20,23 +20,31 @@ A production-ready, security-hardened full-stack scaffold for **Midnight Post** 
 midnight_post_fullstack/
 ├── README.md
 ├── .env.example
+├── .gitignore
 ├── package.json
+├── package-lock.json
 ├── supabase/
 │   └── schema.sql
 ├── server/
 │   ├── index.js
-│   └── security.js
+│   ├── security.js
+│   └── store.js
 └── public/
     └── index.html
 ```
 
 ## Quick Start
-1. Create a Supabase project and run `supabase/schema.sql` in the SQL Editor.
-2. Copy `.env.example` to `.env` and fill in your credentials.
-3. Install dependencies:
+1. Clone the repository (recommended) and enter the project folder containing `package.json`:
+   ```bash
+   git clone https://github.com/prachisj4/midnightpostfullstack.git
+   cd midnightpostfullstack
+   ```
+   *(If you downloaded the GitHub ZIP and used Windows "Extract All", open the inner `midnightpostfullstack-main` folder where `package.json` lives.)*
+2. Install dependencies:
    ```bash
    npm install
    ```
+3. *(Optional for production/Supabase)* Create a Supabase project, run `supabase/schema.sql` in the SQL Editor, then copy `.env.example` to `.env` and fill in your credentials. Without `.env`, the app runs in local JSON development mode (`data/store.json`).
 4. Start the server:
    ```bash
    npm start
