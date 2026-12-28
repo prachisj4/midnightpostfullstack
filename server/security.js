@@ -1,0 +1,74 @@
+const crypto = require('crypto');
+
+const TOKEN_PEPPER = process.env.TOKEN_PEPPER || 'dev-only-change-me';
+
+/**
+ * Generates a cryptographically strong 256-bit random token.
+ */
+function generateOwnerToken() {
+  return crypto.randomBytes(32).toString('base64url');
+}
+
+/**
+ * Hashes an owner token with SHA-256 + server pepper.
+ */
+function hashToken(token) {
+  return crypto
+    .createHash('sha256')
+    .update(`${TOKEN_PEPPER}:${token}`)
+    .digest('hex');
+}
+
+/**
+ * Constant-time token verification to prevent timing attacks.
+ */
+function verifyToken(providedToken, storedHash) {
+  if (!providedToken || !storedHash || typeof providedToken !== 'string') {
+    return false;
+  }
+  const computed = Buffer.from(hashToken(providedToken), 'hex');
+  const stored = Buffer.from(storedHash, 'hex');
+  if (computed.length !== stored.length) return false;
+  return crypto.timingSafeEqual(computed, stored);
+}
+
+/**
+ * Generates a clean URL slug (e.g. maya-2027-a4f9).
+ */
+function generateSlug(name) {
+  const base = String(name || 'vault')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 20) || 'vault';
+  const suffix = crypto.randomBytes(3).toString('hex');
+  return `${base}-${suffix}`;
+}
+
+/**
+ * Optional Cloudflare Turnstile verification.
+ */
+async function verifyTurnstile(token, remoteIp) {
+  if (process.env.TURNSTILE_ENABLED !== 'true') return true;
+  if (!token) return false;
+
+  const formData = new URLSearchParams();
+  formData.append('secret', process.env.TURNSTILE_SECRET_KEY || '');
+  formData.append('response', token);
+  if (remoteIp) formData.append('remoteip', remoteIp);
+
+  const resp = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+    method: 'POST',
+    body: formData
+  });
+  const data = await resp.json();
+  return Boolean(data.success);
+}
+
+module.exports = {
+  generateOwnerToken,
+  hashToken,
+  verifyToken,
+  generateSlug,
+  verifyTurnstile
+};
