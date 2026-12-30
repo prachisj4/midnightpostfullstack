@@ -787,6 +787,9 @@
       document.getElementById('share-recipient').value = '';
       document.getElementById('share-links').textContent = '';
       document.getElementById('share-msg').textContent = '';
+      if (window.location.pathname.startsWith('/letter/')) {
+        window.history.replaceState({}, '', '/');
+      }
       updateCount();
       output.focus();
       statusMsg.textContent = 'Loaded a fresh sheet of paper.';
@@ -1100,7 +1103,7 @@
       }
 
       triggerLever();
-      const shareUrl = `${window.location.origin}/?letter=${encodeURIComponent(data.letter.slug)}&t=${encodeURIComponent(data.accessToken)}`;
+      const shareUrl = data.shareUrl || `${window.location.origin}/letter/${encodeURIComponent(data.letter.slug)}`;
       savePersonalLinkLocally({
         slug: data.letter.slug,
         recipientName: data.letter.recipientName,
@@ -1113,16 +1116,17 @@
       statusMsg.textContent = `Saved personalised letter for ${data.letter.recipientName}.`;
     });
 
-    // Auto-detect ?letter=<slug>&t=<token>, ?write=<slug>, or #vault=<slug>&token=<token>
+    // Auto-detect /letter/<slug>, ?letter=<slug>&t=<token>, ?write=<slug>, or #vault=<slug>&token=<token>
     (async function initFromUrl() {
       const params = new URLSearchParams(window.location.search);
-      const letterSlug = params.get('letter');
+      const pathMatch = window.location.pathname.match(/^\/letter\/([a-z0-9-]+)$/i);
+      const pathSlug = pathMatch ? pathMatch[1].toLowerCase() : null;
+      const letterSlug = pathSlug || params.get('letter');
       const letterToken = params.get('t');
-      if (letterSlug && letterToken) {
+      if (letterSlug && (pathSlug || letterToken)) {
         try {
-          const r = await fetch(`/api/letters/${encodeURIComponent(letterSlug)}`, {
-            headers: { 'X-Letter-Token': letterToken }
-          });
+          const headers = letterToken ? { 'X-Letter-Token': letterToken } : {};
+          const r = await fetch(`/api/letters/${encodeURIComponent(letterSlug)}`, { headers });
           const d = await r.json();
           if (r.ok && d.letter) {
             paperTitle.textContent = `For ${d.letter.recipientName}`;

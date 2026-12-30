@@ -13,6 +13,7 @@ const {
   verifyToken,
   verifySecret,
   generateSlug,
+  generatePersonalSlug,
   verifyTurnstile
 } = require('./security');
 
@@ -117,27 +118,60 @@ function parseVisitorCookie(cookieHeader) {
   return null;
 }
 
-// 6. Track Visits & Serve Static Frontend
-app.get(['/', '/index.html'], async (req, res, next) => {
+function isLocalHostname(host) {
+  return /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(String(host || '').trim());
+}
+
+function getPublicBaseUrl(req) {
+  const configured = String(process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (configured && !configured.includes('your-domain.com') && !configured.includes('yourdomain.com')) {
+    try {
+      const parsed = new URL(configured);
+      if (!isLocalHostname(parsed.host)) {
+        return parsed.origin;
+      }
+    } catch {}
+  }
+
+  const forwardedHost = String(req.get('x-forwarded-host') || '').split(',')[0].trim();
+  const host = forwardedHost || String(req.get('host') || '').trim();
+  if (host && !isLocalHostname(host)) {
+    return `https://${host}`;
+  }
+
+  return `${req.protocol}://${host || `localhost:${PORT}`}`;
+}
+
+async function trackPageVisit(req, res) {
   try {
     const purpose = String(req.get('purpose') || req.get('sec-purpose') || '').toLowerCase();
-    if (!purpose.includes('prefetch')) {
-      let vid = parseVisitorCookie(req.headers.cookie);
-      if (!vid) {
-        vid = crypto.randomUUID();
-        res.cookie('mp_vid', vid, {
-          httpOnly: true,
-          sameSite: 'lax',
-          secure: req.secure,
-          maxAge: 365 * 24 * 60 * 60 * 1000
-        });
-      }
-      await store.recordVisit(hashToken(`visitor:${vid}`));
+    if (purpose.includes('prefetch')) return;
+
+    let vid = parseVisitorCookie(req.headers.cookie);
+    if (!vid) {
+      vid = crypto.randomUUID();
+      res.cookie('mp_vid', vid, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: req.secure,
+        maxAge: 365 * 24 * 60 * 60 * 1000
+      });
     }
+    await store.recordVisit(hashToken(`visitor:${vid}`));
   } catch (err) {
     console.error('[VISIT TRACK ERROR]', err.message);
   }
+}
+
+// 6. Track Visits & Serve Static Frontend
+app.get(['/', '/index.html'], async (req, res, next) => {
+  await trackPageVisit(req, res);
   next();
+});
+
+app.get('/letter/:slug', async (req, res) => {
+  await trackPageVisit(req, res);
+  res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
 });
 
 app.get('/admin', (req, res) => {
@@ -361,7 +395,7 @@ app.patch('/api/vaults/:slug/letters/:letterId/open', async (req, res) => {
 
 /**
  * POST /api/letters
- * Saves a personalised letter and returns a unique secret access token ONCE.
+ * Saves a personalised letter and returns a clean, unguessable shareable URL.
  */
 app.post('/api/letters', createPersonalLetterLimiter, async (req, res) => {
   try {
@@ -370,9 +404,8 @@ app.post('/api/letters', createPersonalLetterLimiter, async (req, res) => {
       return res.status(400).json({ error: 'Invalid letter details.', details: parsed.error.flatten() });
     }
 
-    const slug = generateSlug(parsed.data.recipientName);
-    const accessToken = generateOwnerToken();
-    const accessTokenHash = hashToken(accessToken);
+    const slug = generatePersonalSlug(parsed.data.recipientName);
+    const accessTokenHash = hashToken(slug);
 
     const saved = await store.createPersonalLetter({
       slug,
@@ -382,6 +415,8 @@ app.post('/api/letters', createPersonalLetterLimiter, async (req, res) => {
       body: parsed.data.body
     });
 
+    const shareUrl = `${getPublicBaseUrl(req)}/letter/${saved.slug}`;
+
     return res.status(201).json({
       letter: {
         slug: saved.slug,
@@ -389,7 +424,7 @@ app.post('/api/letters', createPersonalLetterLimiter, async (req, res) => {
         senderName: saved.sender_name,
         createdAt: saved.created_at
       },
-      accessToken
+      shareUrl
     });
   } catch (err) {
     console.error('[DB ERROR]', err.message);
@@ -399,7 +434,7 @@ app.post('/api/letters', createPersonalLetterLimiter, async (req, res) => {
 
 /**
  * GET /api/letters/:slug
- * PRIVATE personalised letter endpoint — requires valid X-Letter-Token header.
+ * Loads a single personalised letter by its unguessable slug (or legacy slug + X-Letter-Token).
  */
 app.get('/api/letters/:slug', async (req, res) => {
   try {
@@ -409,7 +444,8 @@ app.get('/api/letters/:slug', async (req, res) => {
     }
 
     const providedToken = req.header('X-Letter-Token');
-    if (!providedToken) {
+    const isSelfAuthenticatingSlug = /^[a-z0-9-]+-[a-f0-9]{24}$/.test(slug);
+    if (!providedToken && !isSelfAuthenticatingSlug) {
       return res.status(401).json({ error: 'Missing letter access token.' });
     }
 
@@ -418,7 +454,8 @@ app.get('/api/letters/:slug', async (req, res) => {
       return res.status(404).json({ error: 'Letter not found.' });
     }
 
-    if (!verifyToken(providedToken, letter.access_token_hash)) {
+    const secretToVerify = providedToken || slug;
+    if (!verifyToken(secretToVerify, letter.access_token_hash)) {
       return res.status(403).json({ error: 'Access denied. Invalid letter link.' });
     }
 
