@@ -150,29 +150,34 @@ function createStore() {
 
       async recordVisit(visitorHash) {
         if (visitorHash) {
-          await supabase
+          const { error: vErr } = await supabase
             .from('site_visitors')
             .upsert({ visitor_hash: visitorHash }, { onConflict: 'visitor_hash', ignoreDuplicates: true });
+          if (vErr) throw vErr;
         }
-        const { data: existing } = await supabase
+        const { data: existing, error: selErr } = await supabase
           .from('site_stats')
           .select('total_visits')
           .eq('id', 'global')
           .maybeSingle();
+        if (selErr) throw selErr;
         const nextTotal = (existing ? Number(existing.total_visits) : 0) + 1;
-        await supabase
+        const { error: upErr } = await supabase
           .from('site_stats')
           .upsert({ id: 'global', total_visits: nextTotal, updated_at: new Date().toISOString() });
+        if (upErr) throw upErr;
       },
 
       async getVisitorStats() {
-        const [{ data: statRow }, { count: uniqueCount }] = await Promise.all([
+        const [statRes, countRes] = await Promise.all([
           supabase.from('site_stats').select('total_visits').eq('id', 'global').maybeSingle(),
           supabase.from('site_visitors').select('*', { count: 'exact', head: true })
         ]);
+        if (statRes.error) throw statRes.error;
+        if (countRes.error) throw countRes.error;
         return {
-          totalVisitors: statRow ? Number(statRow.total_visits) : 0,
-          uniqueVisitors: typeof uniqueCount === 'number' ? uniqueCount : 0
+          totalVisitors: statRes.data ? Number(statRes.data.total_visits) : 0,
+          uniqueVisitors: typeof countRes.count === 'number' ? countRes.count : 0
         };
       }
     };
