@@ -7,11 +7,18 @@ create extension if not exists "pgcrypto";
 create table if not exists public.vaults (
   id uuid primary key default gen_random_uuid(),
   slug text unique not null check (slug ~ '^[a-z0-9-]{3,40}$'),
+  vault_name text check (vault_name is null or char_length(vault_name) between 1 and 60),
   owner_name text not null check (char_length(owner_name) between 1 and 60),
   owner_token_hash text not null, -- SHA-256 hex hash of owner_token (never store plaintext)
-  unlock_at timestamptz not null,
+  unlock_at timestamptz not null default now(),
   created_at timestamptz not null default now()
 );
+
+-- Backward-compatible migration if vaults table already exists:
+alter table public.vaults
+  add column if not exists vault_name text check (vault_name is null or char_length(vault_name) between 1 and 60);
+alter table public.vaults
+  alter column unlock_at set default now();
 
 -- 2. LETTERS TABLE
 create table if not exists public.letters (

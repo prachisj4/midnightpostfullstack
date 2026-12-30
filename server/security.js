@@ -73,6 +73,21 @@ function generatePersonalSlug(name) {
 }
 
 /**
+ * Generates an unguessable clean URL slug for vaults
+ * (e.g. best-of-2026-8f3c91a4b2e7d05f19a3c4e2, <= 40 chars, 96-bit random suffix).
+ */
+function generateVaultSlug(name) {
+  const base = String(name || 'vault')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 15)
+    .replace(/-+$/g, '') || 'vault';
+  const suffix = crypto.randomBytes(12).toString('hex');
+  return `${base}-${suffix}`;
+}
+
+/**
  * Optional Cloudflare Turnstile verification.
  */
 async function verifyTurnstile(token, remoteIp) {
@@ -98,6 +113,7 @@ module.exports = {
   verifyToken,
   verifySecret,
   generateSlug,
+  generateVaultSlug,
   generatePersonalSlug,
   verifyTurnstile
 };

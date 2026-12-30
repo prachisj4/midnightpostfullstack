@@ -485,7 +485,7 @@
         <button class="btn primary" id="btn-seal" type="button">Seal &amp; Send</button>
         <button class="btn" id="btn-share-open" type="button">Personal Link</button>
         <button class="btn" id="btn-create-open" type="button">Create Vault</button>
-        <button class="btn" id="btn-vault-open" type="button">My Vault</button>
+        <button class="btn" id="btn-vault-open" type="button">My Vaults</button>
         <button class="btn" id="btn-sound" type="button">Sound: On</button>
         <button class="btn" id="btn-clear" type="button">New Sheet</button>
         <button class="btn" id="btn-copy" type="button">Copy Text</button>
@@ -529,9 +529,11 @@
         <h2>Create Vault</h2>
         <button class="btn" type="button" data-close="modal-create">Close</button>
       </div>
-      <label for="owner-name">Your Name</label>
+      <label for="vault-name">Vault Name</label>
+      <input id="vault-name" placeholder="Best of 2026" maxlength="60" />
+      <label for="owner-name">Your Name (Optional)</label>
       <input id="owner-name" placeholder="Maya" maxlength="60" />
-      <label for="unlock-at">Unlock Date &amp; Time</label>
+      <label for="unlock-at">Unlock Date &amp; Time (Optional)</label>
       <input id="unlock-at" type="datetime-local" />
       <div class="modal-actions">
         <button class="btn primary" id="btn-do-create" type="button">Create Secure Vault</button>
@@ -578,7 +580,7 @@
   <div class="modal-backdrop hidden" id="modal-vault">
     <div class="modal">
       <div class="modal-head">
-        <h2>My Vault</h2>
+        <h2>My Vaults</h2>
         <button class="btn" type="button" data-close="modal-vault">Close</button>
       </div>
       <div id="saved-vaults"></div>
@@ -779,20 +781,27 @@
       btnSound.textContent = soundEnabled ? 'Sound: On' : 'Sound: Off';
     });
 
+    let activeVault = null;
+
     btnClear.addEventListener('click', () => {
       output.readOnly = false;
       output.style.height = '';
       output.value = '';
-      paperTitle.textContent = 'New Year Dispatch';
       document.getElementById('share-recipient').value = '';
       document.getElementById('share-links').textContent = '';
       document.getElementById('share-msg').textContent = '';
       if (window.location.pathname.startsWith('/letter/')) {
         window.history.replaceState({}, '', '/');
       }
+      if (activeVault) {
+        paperTitle.textContent = `For ${activeVault.vaultName}`;
+        statusMsg.textContent = `Writing for "${activeVault.vaultName}" — click Seal & Send when ready.`;
+      } else {
+        paperTitle.textContent = 'New Year Dispatch';
+        statusMsg.textContent = 'Loaded a fresh sheet of paper.';
+      }
       updateCount();
       output.focus();
-      statusMsg.textContent = 'Loaded a fresh sheet of paper.';
     });
 
     btnCopy.addEventListener('click', async () => {
@@ -835,24 +844,25 @@
       openModal('modal-vault');
     });
 
-    // Default unlock date to next Jan 1 00:00
-    (function setDefaultUnlock() {
-      const input = document.getElementById('unlock-at');
-      const now = new Date();
-      const target = new Date(now.getFullYear() + 1, 0, 1, 0, 0, 0);
-      const pad = n => String(n).padStart(2, '0');
-      input.value = `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(target.getDate())}T${pad(target.getHours())}:${pad(target.getMinutes())}`;
-    })();
+    // Optional unlock date (leave blank for immediate owner reading)
+    document.getElementById('unlock-at').value = '';
 
     // Login-free local vault storage
     const SAVED_KEY = 'midnight_post_vaults';
     function getSavedVaults() {
       try { return JSON.parse(localStorage.getItem(SAVED_KEY) || '[]'); } catch { return []; }
     }
-    function saveVaultLocally(slug, ownerName, ownerToken) {
+    function saveVaultLocally(slug, vaultName, ownerName, ownerToken, inviteUrl) {
+      const existing = getSavedVaults().find(v => v.slug === slug);
       const list = getSavedVaults().filter(v => v.slug !== slug);
-      list.unshift({ slug, ownerName, ownerToken });
-      try { localStorage.setItem(SAVED_KEY, JSON.stringify(list.slice(0, 10))); } catch {}
+      list.unshift({
+        slug,
+        vaultName: vaultName || (existing && existing.vaultName) || slug,
+        ownerName: ownerName || (existing && existing.ownerName) || slug,
+        ownerToken,
+        inviteUrl: inviteUrl || (existing && existing.inviteUrl) || `${window.location.origin}/vault/${encodeURIComponent(slug)}`
+      });
+      try { localStorage.setItem(SAVED_KEY, JSON.stringify(list.slice(0, 15))); } catch {}
     }
     function renderSavedVaults() {
       const wrap = document.getElementById('saved-vaults');
@@ -866,17 +876,32 @@
       list.forEach(v => {
         const row = document.createElement('div');
         row.className = 'modal-actions';
-        row.style.marginTop = '0.4rem';
+        row.style.marginTop = '0.45rem';
         const openBtn = document.createElement('button');
         openBtn.type = 'button';
         openBtn.className = 'btn';
-        openBtn.textContent = `${v.ownerName || v.slug} (${v.slug})`;
+        openBtn.textContent = `${v.vaultName || v.ownerName || v.slug}`;
         openBtn.onclick = () => {
           document.getElementById('vault-slug').value = v.slug;
           document.getElementById('owner-token').value = v.ownerToken;
           document.getElementById('btn-do-load-vault').click();
         };
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'btn';
+        copyBtn.textContent = 'Copy Invite';
+        copyBtn.onclick = async () => {
+          const url = v.inviteUrl || `${window.location.origin}/vault/${encodeURIComponent(v.slug)}`;
+          try {
+            await navigator.clipboard.writeText(url);
+            copyBtn.textContent = 'Copied!';
+            setTimeout(() => { copyBtn.textContent = 'Copy Invite'; }, 1400);
+          } catch {
+            document.getElementById('vault-msg').textContent = `Invite link: ${url}`;
+          }
+        };
         row.appendChild(openBtn);
+        row.appendChild(copyBtn);
         wrap.appendChild(row);
       });
     }
@@ -942,34 +967,42 @@
 
     // Create Vault API
     document.getElementById('btn-do-create').addEventListener('click', async () => {
+      const vaultName = document.getElementById('vault-name').value.trim();
       const ownerName = document.getElementById('owner-name').value.trim();
       const rawDate = document.getElementById('unlock-at').value;
       const msg = document.getElementById('create-msg');
       const links = document.getElementById('create-links');
       links.textContent = '';
-      if (!ownerName || !rawDate) {
-        msg.textContent = 'Enter your name and unlock date.';
+      if (!vaultName) {
+        msg.textContent = 'Enter a vault name (e.g. Best of 2026).';
         return;
       }
+      const payload = {
+        vaultName,
+        ownerName: ownerName || vaultName,
+        unlockAt: rawDate ? new Date(rawDate).toISOString() : null
+      };
       const res = await fetch('/api/vaults', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ownerName, unlockAt: new Date(rawDate).toISOString() })
+        body: JSON.stringify(payload)
       });
       const data = await res.json();
       if (!res.ok) {
         msg.textContent = data.error || 'Could not create vault.';
         return;
       }
-      const inviteUrl = `${window.location.origin}/?write=${encodeURIComponent(data.vault.slug)}`;
+      const inviteUrl = data.inviteUrl || `${window.location.origin}/vault/${encodeURIComponent(data.vault.slug)}`;
       const magicUrl = `${window.location.origin}/#vault=${encodeURIComponent(data.vault.slug)}&token=${encodeURIComponent(data.ownerToken)}`;
-      saveVaultLocally(data.vault.slug, data.vault.ownerName, data.ownerToken);
-      document.getElementById('seal-slug').value = data.vault.slug;
+      saveVaultLocally(data.vault.slug, data.vault.vaultName, data.vault.ownerName, data.ownerToken, inviteUrl);
+      const sealSlugEl = document.getElementById('seal-slug');
+      sealSlugEl.readOnly = false;
+      sealSlugEl.value = data.vault.slug;
       document.getElementById('vault-slug').value = data.vault.slug;
       document.getElementById('owner-token').value = data.ownerToken;
-      msg.textContent = 'Vault created! Saved to this browser.';
-      links.appendChild(makeCopyItem('Invite Link (for friends):', inviteUrl, 'Copy Invite Link'));
-      links.appendChild(makeCopyItem('Private Owner Link (bookmark!):', magicUrl, 'Copy Private Link'));
+      msg.textContent = `Vault "${data.vault.vaultName}" created! Saved to My Vaults on this browser.`;
+      links.appendChild(makeCopyItem('Vault Link (share with friends to write):', inviteUrl, 'Copy Vault Link'));
+      links.appendChild(makeCopyItem('Private Owner Link (keep secret — read letters):', magicUrl, 'Copy Private Link'));
     });
 
     // Seal & Send Letter API
@@ -1003,8 +1036,8 @@
         body,
         sentAt: new Date().toISOString()
       });
-      msg.textContent = 'Letter sealed and locked on the server! Saved in My Vault → Letters you wrote.';
-      statusMsg.textContent = 'Your letter has been sealed and locked until midnight.';
+      msg.textContent = 'Letter sealed and delivered to the vault!';
+      statusMsg.textContent = 'Your letter has been sealed inside the vault.';
       output.value = '';
       updateCount();
     });
@@ -1028,9 +1061,16 @@
         msg.textContent = data.error || 'Access denied.';
         return;
       }
-      msg.textContent = data.vault.isUnlocked
-        ? `Unlocked! ${data.letters.length} letter(s) waiting.`
-        : `Locked until ${new Date(data.vault.unlockAt).toLocaleString()} (${data.letters.length} sealed letter(s) — withheld by server).`;
+      const vaultTitle = data.vault.vaultName || data.vault.ownerName || data.vault.slug;
+      saveVaultLocally(data.vault.slug, vaultTitle, data.vault.ownerName, token);
+      renderSavedVaults();
+      if (data.vault.isUnlocked) {
+        msg.textContent = data.letters.length
+          ? `"${vaultTitle}" — ${data.letters.length} letter(s) waiting.`
+          : `"${vaultTitle}" is open — no letters submitted yet. Share your vault link with friends!`;
+      } else {
+        msg.textContent = `"${vaultTitle}" is locked until ${new Date(data.vault.unlockAt).toLocaleString()} (${data.letters.length} sealed letter(s) — withheld by server).`;
+      }
 
       data.letters.forEach(l => {
         const card = document.createElement('div');
@@ -1116,14 +1156,14 @@
       statusMsg.textContent = `Saved personalised letter for ${data.letter.recipientName}.`;
     });
 
-    // Auto-detect /letter/<slug>, ?letter=<slug>&t=<token>, ?write=<slug>, or #vault=<slug>&token=<token>
+    // Auto-detect /vault/<slug>, /letter/<slug>, ?letter=<slug>&t=<token>, ?write=<slug>, or #vault=<slug>&token=<token>
     (async function initFromUrl() {
       const params = new URLSearchParams(window.location.search);
-      const pathMatch = window.location.pathname.match(/^\/letter\/([a-z0-9-]+)$/i);
-      const pathSlug = pathMatch ? pathMatch[1].toLowerCase() : null;
-      const letterSlug = pathSlug || params.get('letter');
+      const letterMatch = window.location.pathname.match(/^\/letter\/([a-z0-9-]+)$/i);
+      const pathLetterSlug = letterMatch ? letterMatch[1].toLowerCase() : null;
+      const letterSlug = pathLetterSlug || params.get('letter');
       const letterToken = params.get('t');
-      if (letterSlug && (pathSlug || letterToken)) {
+      if (letterSlug && (pathLetterSlug || letterToken)) {
         try {
           const headers = letterToken ? { 'X-Letter-Token': letterToken } : {};
           const r = await fetch(`/api/letters/${encodeURIComponent(letterSlug)}`, { headers });
@@ -1143,17 +1183,30 @@
         }
       }
 
-      const writeSlug = params.get('write');
+      const vaultMatch = window.location.pathname.match(/^\/vault\/([a-z0-9-]+)$/i);
+      const writeSlug = (vaultMatch ? vaultMatch[1].toLowerCase() : null) || params.get('write');
       if (writeSlug) {
-        document.getElementById('seal-slug').value = writeSlug;
+        const sealSlugEl = document.getElementById('seal-slug');
+        sealSlugEl.value = writeSlug;
         try {
           const r = await fetch(`/api/vaults/${encodeURIComponent(writeSlug)}/public`);
           const d = await r.json();
           if (r.ok) {
-            paperTitle.textContent = `For ${d.ownerName}`;
-            statusMsg.textContent = `Writing for ${d.ownerName} — unlocks ${new Date(d.unlockAt).toLocaleString()}.`;
+            const label = d.vaultName || d.ownerName;
+            activeVault = { slug: d.slug, vaultName: label };
+            sealSlugEl.value = d.slug;
+            sealSlugEl.readOnly = true;
+            paperTitle.textContent = `For ${label}`;
+            const isFuture = new Date(d.unlockAt).getTime() > new Date(d.serverTime || Date.now()).getTime();
+            statusMsg.textContent = isFuture
+              ? `Writing for "${label}" — unlocks ${new Date(d.unlockAt).toLocaleString()}.`
+              : `Writing for "${label}" — click Seal & Send when ready.`;
+          } else {
+            statusMsg.textContent = d.error || 'Vault not found.';
           }
-        } catch {}
+        } catch {
+          statusMsg.textContent = 'Could not load vault.';
+        }
       }
       const hash = window.location.hash.replace(/^#/, '');
       if (hash) {
@@ -1163,7 +1216,7 @@
         if (vSlug && vToken) {
           document.getElementById('vault-slug').value = vSlug;
           document.getElementById('owner-token').value = vToken;
-          saveVaultLocally(vSlug, vSlug, vToken);
+          saveVaultLocally(vSlug, vSlug, vSlug, vToken);
           renderSavedVaults();
           openModal('modal-vault');
           document.getElementById('btn-do-load-vault').click();

@@ -56,22 +56,23 @@ function createStore() {
     return {
       mode: 'supabase',
 
-      async createVault({ slug, ownerName, ownerTokenHash, unlockAt }) {
+      async createVault({ slug, vaultName, ownerName, ownerTokenHash, unlockAt }) {
         const { data, error } = await supabase
           .from('vaults')
           .insert({
             slug,
+            vault_name: vaultName || ownerName,
             owner_name: ownerName,
             owner_token_hash: ownerTokenHash,
             unlock_at: unlockAt
           })
-          .select('id, slug, owner_name, unlock_at, created_at')
+          .select('id, slug, vault_name, owner_name, unlock_at, created_at')
           .single();
         if (error) throw error;
         return data;
       },
 
-      async getVaultBySlug(slug, fields = 'id, slug, owner_name, owner_token_hash, unlock_at') {
+      async getVaultBySlug(slug, fields = 'id, slug, vault_name, owner_name, owner_token_hash, unlock_at') {
         const { data, error } = await supabase
           .from('vaults')
           .select(fields)
@@ -188,11 +189,12 @@ function createStore() {
   return {
     mode: 'local',
 
-    async createVault({ slug, ownerName, ownerTokenHash, unlockAt }) {
+    async createVault({ slug, vaultName, ownerName, ownerTokenHash, unlockAt }) {
       const db = readLocalStore();
       const vault = {
         id: crypto.randomUUID(),
         slug,
+        vault_name: vaultName || ownerName,
         owner_name: ownerName,
         owner_token_hash: ownerTokenHash,
         unlock_at: unlockAt,
@@ -203,6 +205,7 @@ function createStore() {
       return {
         id: vault.id,
         slug: vault.slug,
+        vault_name: vault.vault_name,
         owner_name: vault.owner_name,
         unlock_at: vault.unlock_at,
         created_at: vault.created_at

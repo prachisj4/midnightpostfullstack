@@ -13,6 +13,7 @@ const {
   verifyToken,
   verifySecret,
   generateSlug,
+  generateVaultSlug,
   generatePersonalSlug,
   verifyTurnstile
 } = require('./security');
@@ -82,10 +83,15 @@ const createPersonalLetterLimiter = rateLimit({
 });
 
 // 5. Validation Schemas
-const createVaultSchema = z.object({
-  ownerName: z.string().trim().min(1).max(60),
-  unlockAt: z.string().datetime()
-});
+const createVaultSchema = z
+  .object({
+    vaultName: z.string().trim().min(1).max(60).optional(),
+    ownerName: z.string().trim().min(1).max(60).optional(),
+    unlockAt: z.string().datetime().optional().nullable()
+  })
+  .refine((d) => Boolean(d.vaultName || d.ownerName), {
+    message: 'Vault name is required.'
+  });
 
 const submitLetterSchema = z.object({
   senderName: z.string().trim().min(1).max(60).optional().default('Anonymous'),
@@ -174,6 +180,11 @@ app.get('/letter/:slug', async (req, res) => {
   res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
 });
 
+app.get('/vault/:slug', async (req, res) => {
+  await trackPageVisit(req, res);
+  res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
+});
+
 app.get('/admin', (req, res) => {
   res.sendFile(path.join(__dirname, '..', 'public', 'admin.html'));
 });
@@ -196,7 +207,7 @@ app.get('/api/health', (req, res) => {
 
 /**
  * POST /api/vaults
- * Creates a new vault and returns the private ownerToken ONCE.
+ * Creates a new vault and returns the friend inviteUrl + private ownerToken ONCE.
  */
 app.post('/api/vaults', createVaultLimiter, async (req, res) => {
   try {
@@ -205,23 +216,32 @@ app.post('/api/vaults', createVaultLimiter, async (req, res) => {
       return res.status(400).json({ error: 'Invalid vault details.', details: parsed.error.flatten() });
     }
 
-    const slug = generateSlug(parsed.data.ownerName);
+    const vaultName = parsed.data.vaultName || parsed.data.ownerName;
+    const ownerName = parsed.data.ownerName || parsed.data.vaultName;
+    const unlockAt = parsed.data.unlockAt || new Date().toISOString();
+
+    const slug = generateVaultSlug(vaultName);
     const ownerToken = generateOwnerToken();
     const ownerTokenHash = hashToken(ownerToken);
 
     const data = await store.createVault({
       slug,
-      ownerName: parsed.data.ownerName,
+      vaultName,
+      ownerName,
       ownerTokenHash,
-      unlockAt: parsed.data.unlockAt
+      unlockAt
     });
+
+    const inviteUrl = `${getPublicBaseUrl(req)}/vault/${data.slug}`;
 
     return res.status(201).json({
       vault: {
         slug: data.slug,
+        vaultName: data.vault_name || data.owner_name,
         ownerName: data.owner_name,
         unlockAt: data.unlock_at
       },
+      inviteUrl,
       ownerToken // Shown ONCE to the creator; store safely on client
     });
   } catch (err) {
@@ -241,13 +261,14 @@ app.get('/api/vaults/:slug/public', async (req, res) => {
       return res.status(400).json({ error: 'Invalid vault link.' });
     }
 
-    const data = await store.getVaultBySlug(slug, 'slug, owner_name, unlock_at');
+    const data = await store.getVaultBySlug(slug, 'slug, vault_name, owner_name, unlock_at');
     if (!data) {
       return res.status(404).json({ error: 'Vault not found.' });
     }
 
     return res.json({
       slug: data.slug,
+      vaultName: data.vault_name || data.owner_name,
       ownerName: data.owner_name,
       unlockAt: data.unlock_at,
       serverTime: new Date().toISOString()
@@ -317,6 +338,9 @@ app.post('/api/vaults/:slug/letters', submitLetterLimiter, async (req, res) => {
 app.get('/api/vaults/:slug/letters', async (req, res) => {
   try {
     const slug = String(req.params.slug || '').toLowerCase();
+    if (!/^[a-z0-9-]{3,40}$/.test(slug)) {
+      return res.status(400).json({ error: 'Invalid vault link.' });
+    }
     const providedToken = req.header('X-Owner-Token');
 
     if (!providedToken) {
@@ -325,7 +349,7 @@ app.get('/api/vaults/:slug/letters', async (req, res) => {
 
     const vault = await store.getVaultBySlug(
       slug,
-      'id, slug, owner_name, owner_token_hash, unlock_at'
+      'id, slug, vault_name, owner_name, owner_token_hash, unlock_at'
     );
     if (!vault) {
       return res.status(404).json({ error: 'Vault not found.' });
@@ -345,6 +369,7 @@ app.get('/api/vaults/:slug/letters', async (req, res) => {
     return res.json({
       vault: {
         slug: vault.slug,
+        vaultName: vault.vault_name || vault.owner_name,
         ownerName: vault.owner_name,
         unlockAt: vault.unlock_at,
         isUnlocked,
@@ -366,6 +391,12 @@ app.patch('/api/vaults/:slug/letters/:letterId/open', async (req, res) => {
   try {
     const slug = String(req.params.slug || '').toLowerCase();
     const letterId = String(req.params.letterId || '');
+    if (!/^[a-z0-9-]{3,40}$/.test(slug)) {
+      return res.status(400).json({ error: 'Invalid vault link.' });
+    }
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(letterId)) {
+      return res.status(400).json({ error: 'Invalid letter identifier.' });
+    }
     const providedToken = req.header('X-Owner-Token');
 
     if (!providedToken) {
