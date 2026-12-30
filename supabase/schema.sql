@@ -45,3 +45,42 @@ create policy "deny_all_vaults" on public.vaults for all using (false) with chec
 
 drop policy if exists "deny_all_letters" on public.letters;
 create policy "deny_all_letters" on public.letters for all using (false) with check (false);
+
+-- 4. PERSONALISED SHAREABLE LETTERS TABLE
+create table if not exists public.personal_letters (
+  id uuid primary key default gen_random_uuid(),
+  slug text unique not null check (slug ~ '^[a-z0-9-]{3,40}$'),
+  recipient_name text not null check (char_length(recipient_name) between 1 and 60),
+  sender_name text not null default 'Best of 2026' check (char_length(sender_name) between 1 and 60),
+  access_token_hash text not null,
+  body text not null check (char_length(body) between 1 and 4000),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_personal_letters_slug on public.personal_letters(slug);
+
+alter table public.personal_letters enable row level security;
+revoke all on table public.personal_letters from anon, authenticated;
+drop policy if exists "deny_all_personal_letters" on public.personal_letters;
+create policy "deny_all_personal_letters" on public.personal_letters for all using (false) with check (false);
+
+-- 5. BASIC VISITOR COUNTER TABLES
+create table if not exists public.site_stats (
+  id text primary key,
+  total_visits bigint not null default 0,
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.site_visitors (
+  visitor_hash text primary key,
+  first_seen timestamptz not null default now()
+);
+
+alter table public.site_stats enable row level security;
+alter table public.site_visitors enable row level security;
+revoke all on table public.site_stats from anon, authenticated;
+revoke all on table public.site_visitors from anon, authenticated;
+drop policy if exists "deny_all_site_stats" on public.site_stats;
+create policy "deny_all_site_stats" on public.site_stats for all using (false) with check (false);
+drop policy if exists "deny_all_site_visitors" on public.site_visitors;
+create policy "deny_all_site_visitors" on public.site_visitors for all using (false) with check (false);

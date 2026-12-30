@@ -20,13 +20,26 @@ function ensureLocalStore() {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
   if (!fs.existsSync(DATA_FILE)) {
-    fs.writeFileSync(DATA_FILE, JSON.stringify({ vaults: [], letters: [] }, null, 2), 'utf8');
+    fs.writeFileSync(
+      DATA_FILE,
+      JSON.stringify({ vaults: [], letters: [], personalLetters: [], stats: { totalVisits: 0, uniqueVisitorHashes: [] } }, null, 2),
+      'utf8'
+    );
   }
 }
 
 function readLocalStore() {
   ensureLocalStore();
-  return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+  const db = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+  if (!Array.isArray(db.vaults)) db.vaults = [];
+  if (!Array.isArray(db.letters)) db.letters = [];
+  if (!Array.isArray(db.personalLetters)) db.personalLetters = [];
+  if (!db.stats || typeof db.stats !== 'object') {
+    db.stats = { totalVisits: 0, uniqueVisitorHashes: [] };
+  }
+  if (typeof db.stats.totalVisits !== 'number') db.stats.totalVisits = 0;
+  if (!Array.isArray(db.stats.uniqueVisitorHashes)) db.stats.uniqueVisitorHashes = [];
+  return db;
 }
 
 function writeLocalStore(db) {
@@ -107,6 +120,60 @@ function createStore() {
           .eq('vault_id', vaultId);
         if (error) throw error;
         return true;
+      },
+
+      async createPersonalLetter({ slug, recipientName, senderName, accessTokenHash, body }) {
+        const { data, error } = await supabase
+          .from('personal_letters')
+          .insert({
+            slug,
+            recipient_name: recipientName,
+            sender_name: senderName,
+            access_token_hash: accessTokenHash,
+            body
+          })
+          .select('id, slug, recipient_name, sender_name, created_at')
+          .single();
+        if (error) throw error;
+        return data;
+      },
+
+      async getPersonalLetterBySlug(slug) {
+        const { data, error } = await supabase
+          .from('personal_letters')
+          .select('id, slug, recipient_name, sender_name, access_token_hash, body, created_at')
+          .eq('slug', slug)
+          .single();
+        if (error || !data) return null;
+        return data;
+      },
+
+      async recordVisit(visitorHash) {
+        if (visitorHash) {
+          await supabase
+            .from('site_visitors')
+            .upsert({ visitor_hash: visitorHash }, { onConflict: 'visitor_hash', ignoreDuplicates: true });
+        }
+        const { data: existing } = await supabase
+          .from('site_stats')
+          .select('total_visits')
+          .eq('id', 'global')
+          .maybeSingle();
+        const nextTotal = (existing ? Number(existing.total_visits) : 0) + 1;
+        await supabase
+          .from('site_stats')
+          .upsert({ id: 'global', total_visits: nextTotal, updated_at: new Date().toISOString() });
+      },
+
+      async getVisitorStats() {
+        const [{ data: statRow }, { count: uniqueCount }] = await Promise.all([
+          supabase.from('site_stats').select('total_visits').eq('id', 'global').maybeSingle(),
+          supabase.from('site_visitors').select('*', { count: 'exact', head: true })
+        ]);
+        return {
+          totalVisitors: statRow ? Number(statRow.total_visits) : 0,
+          uniqueVisitors: typeof uniqueCount === 'number' ? uniqueCount : 0
+        };
       }
     };
   }
@@ -199,6 +266,50 @@ function createStore() {
       letter.opened_at = new Date().toISOString();
       writeLocalStore(db);
       return true;
+    },
+
+    async createPersonalLetter({ slug, recipientName, senderName, accessTokenHash, body }) {
+      const db = readLocalStore();
+      const letter = {
+        id: crypto.randomUUID(),
+        slug,
+        recipient_name: recipientName,
+        sender_name: senderName,
+        access_token_hash: accessTokenHash,
+        body,
+        created_at: new Date().toISOString()
+      };
+      db.personalLetters.push(letter);
+      writeLocalStore(db);
+      return {
+        id: letter.id,
+        slug: letter.slug,
+        recipient_name: letter.recipient_name,
+        sender_name: letter.sender_name,
+        created_at: letter.created_at
+      };
+    },
+
+    async getPersonalLetterBySlug(slug) {
+      const db = readLocalStore();
+      return db.personalLetters.find((l) => l.slug === slug) || null;
+    },
+
+    async recordVisit(visitorHash) {
+      const db = readLocalStore();
+      db.stats.totalVisits += 1;
+      if (visitorHash && !db.stats.uniqueVisitorHashes.includes(visitorHash)) {
+        db.stats.uniqueVisitorHashes.push(visitorHash);
+      }
+      writeLocalStore(db);
+    },
+
+    async getVisitorStats() {
+      const db = readLocalStore();
+      return {
+        totalVisitors: db.stats.totalVisits,
+        uniqueVisitors: db.stats.uniqueVisitorHashes.length
+      };
     }
   };
 }

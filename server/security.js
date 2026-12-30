@@ -33,6 +33,18 @@ function verifyToken(providedToken, storedHash) {
 }
 
 /**
+ * Constant-time comparison for two plaintext secrets (e.g. ADMIN_KEY).
+ */
+function verifySecret(provided, expected) {
+  if (!provided || !expected || typeof provided !== 'string') {
+    return false;
+  }
+  const a = crypto.createHash('sha256').update(provided).digest();
+  const b = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+/**
  * Generates a clean URL slug (e.g. maya-2027-a4f9).
  */
 function generateSlug(name) {
@@ -69,6 +81,7 @@ module.exports = {
   generateOwnerToken,
   hashToken,
   verifyToken,
+  verifySecret,
   generateSlug,
   verifyTurnstile
 };

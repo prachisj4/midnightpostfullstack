@@ -381,6 +381,7 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 0.75rem;
       margin-bottom: 1rem;
     }
     .modal-head h2 {
@@ -449,6 +450,18 @@
       white-space: pre-wrap;
       line-height: 1.5;
     }
+    @media (max-width: 600px) {
+      .paper-slot { width: 94%; padding: 1rem 1rem 1.2rem 2.2rem; }
+      .paper-slot::before { left: 1.65rem; }
+      .chassis { padding: 12px 10px 14px; }
+      .keybed { padding: 8px 6px 10px; gap: 5px; }
+      .key-row { gap: 3px; }
+      .key { min-width: 0; flex: 1 1 0; height: 34px; padding: 0 2px; font-size: 0.72rem; }
+      .key.wide { flex: 1.4 1 0; min-width: 0; font-size: 0.68rem; }
+      .key.space { width: 65%; flex: 0 0 auto; }
+      .return-lever { left: -8px; width: 28px; }
+      .roller-knob { right: -8px; width: 8px; }
+    }
   </style>
 </head>
 <body>
@@ -470,6 +483,7 @@
       </p>
       <div class="controls">
         <button class="btn primary" id="btn-seal" type="button">Seal &amp; Send</button>
+        <button class="btn" id="btn-share-open" type="button">Personal Link</button>
         <button class="btn" id="btn-create-open" type="button">Create Vault</button>
         <button class="btn" id="btn-vault-open" type="button">My Vault</button>
         <button class="btn" id="btn-sound" type="button">Sound: On</button>
@@ -578,6 +592,26 @@
       <div class="modal-msg" id="vault-msg"></div>
       <div id="letters-list"></div>
       <div id="sent-letters" style="margin-top:1.1rem;"></div>
+    </div>
+  </div>
+
+  <!-- Personalised Letter Link Modal -->
+  <div class="modal-backdrop hidden" id="modal-share">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>Personalised Letter</h2>
+        <button class="btn" type="button" data-close="modal-share">Close</button>
+      </div>
+      <label for="share-recipient">Recipient Name</label>
+      <input id="share-recipient" placeholder="Samiksha" maxlength="60" />
+      <label for="share-sender">From (Your Name)</label>
+      <input id="share-sender" placeholder="Best of 2026" maxlength="60" />
+      <div class="modal-actions">
+        <button class="btn primary" id="btn-do-share" type="button">Save &amp; Get Link</button>
+      </div>
+      <div class="modal-msg" id="share-msg"></div>
+      <div id="share-links"></div>
+      <div id="share-saved" style="margin-top:1rem;"></div>
     </div>
   </div>
 
@@ -746,7 +780,13 @@
     });
 
     btnClear.addEventListener('click', () => {
+      output.readOnly = false;
+      output.style.height = '';
       output.value = '';
+      paperTitle.textContent = 'New Year Dispatch';
+      document.getElementById('share-recipient').value = '';
+      document.getElementById('share-links').textContent = '';
+      document.getElementById('share-msg').textContent = '';
       updateCount();
       output.focus();
       statusMsg.textContent = 'Loaded a fresh sheet of paper.';
@@ -776,6 +816,16 @@
 
     document.getElementById('btn-create-open').addEventListener('click', () => openModal('modal-create'));
     document.getElementById('btn-seal').addEventListener('click', () => openModal('modal-seal'));
+    document.getElementById('btn-share-open').addEventListener('click', () => {
+      const msg = document.getElementById('share-msg');
+      if (!output.value.trim()) {
+        msg.textContent = 'Type your letter on the typewriter first, then save it here to get a unique link.';
+      } else {
+        msg.textContent = '';
+      }
+      renderSavedPersonalLinks();
+      openModal('modal-share');
+    });
     document.getElementById('btn-vault-open').addEventListener('click', () => {
       renderSavedVaults();
       renderSentLetters();
@@ -992,9 +1042,103 @@
       });
     });
 
-    // Auto-detect ?write=<slug> or #vault=<slug>&token=<token>
+    // Personalised Shareable Links
+    const PERSONAL_KEY = 'midnight_post_personal_links';
+    function getSavedPersonalLinks() {
+      try { return JSON.parse(localStorage.getItem(PERSONAL_KEY) || '[]'); } catch { return []; }
+    }
+    function savePersonalLinkLocally(entry) {
+      const list = getSavedPersonalLinks().filter(item => item.slug !== entry.slug);
+      list.unshift(entry);
+      try { localStorage.setItem(PERSONAL_KEY, JSON.stringify(list.slice(0, 30))); } catch {}
+    }
+    function renderSavedPersonalLinks() {
+      const wrap = document.getElementById('share-saved');
+      wrap.textContent = '';
+      const list = getSavedPersonalLinks();
+      if (!list.length) return;
+      const lbl = document.createElement('div');
+      lbl.className = 'sound-state';
+      lbl.textContent = 'Saved links on this device:';
+      wrap.appendChild(lbl);
+      list.forEach(item => {
+        wrap.appendChild(makeCopyItem(`For ${item.recipientName}:`, item.url, 'Copy Link'));
+      });
+    }
+
+    function autoFitPaper() {
+      output.style.height = 'auto';
+      output.style.height = `${Math.max(150, output.scrollHeight)}px`;
+    }
+
+    document.getElementById('btn-do-share').addEventListener('click', async () => {
+      const recipientName = document.getElementById('share-recipient').value.trim();
+      const senderName = document.getElementById('share-sender').value.trim() || 'Best of 2026';
+      const body = output.value.trim();
+      const msg = document.getElementById('share-msg');
+      const links = document.getElementById('share-links');
+      links.textContent = '';
+
+      if (!body) {
+        msg.textContent = 'Type your letter on the typewriter first.';
+        return;
+      }
+      if (!recipientName) {
+        msg.textContent = 'Enter the recipient name (e.g. Samiksha).';
+        return;
+      }
+
+      const res = await fetch('/api/letters', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recipientName, senderName, body })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        msg.textContent = data.error || 'Could not save personalised letter.';
+        return;
+      }
+
+      triggerLever();
+      const shareUrl = `${window.location.origin}/?letter=${encodeURIComponent(data.letter.slug)}&t=${encodeURIComponent(data.accessToken)}`;
+      savePersonalLinkLocally({
+        slug: data.letter.slug,
+        recipientName: data.letter.recipientName,
+        url: shareUrl,
+        createdAt: data.letter.createdAt
+      });
+      renderSavedPersonalLinks();
+      msg.textContent = `Saved letter for ${data.letter.recipientName}! Copy and share this unique link:`;
+      links.appendChild(makeCopyItem(`Personalised Link for ${data.letter.recipientName}:`, shareUrl, 'Copy Link'));
+      statusMsg.textContent = `Saved personalised letter for ${data.letter.recipientName}.`;
+    });
+
+    // Auto-detect ?letter=<slug>&t=<token>, ?write=<slug>, or #vault=<slug>&token=<token>
     (async function initFromUrl() {
       const params = new URLSearchParams(window.location.search);
+      const letterSlug = params.get('letter');
+      const letterToken = params.get('t');
+      if (letterSlug && letterToken) {
+        try {
+          const r = await fetch(`/api/letters/${encodeURIComponent(letterSlug)}`, {
+            headers: { 'X-Letter-Token': letterToken }
+          });
+          const d = await r.json();
+          if (r.ok && d.letter) {
+            paperTitle.textContent = `For ${d.letter.recipientName}`;
+            output.value = d.letter.body;
+            output.readOnly = true;
+            autoFitPaper();
+            updateCount();
+            statusMsg.textContent = `Personalised letter for ${d.letter.recipientName} — from ${d.letter.senderName}.`;
+          } else {
+            statusMsg.textContent = d.error || 'This personalised letter link is invalid or unavailable.';
+          }
+        } catch {
+          statusMsg.textContent = 'Could not load personalised letter.';
+        }
+      }
+
       const writeSlug = params.get('write');
       if (writeSlug) {
         document.getElementById('seal-slug').value = writeSlug;

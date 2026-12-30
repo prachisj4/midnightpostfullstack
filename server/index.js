@@ -1,4 +1,5 @@
 require('dotenv').config();
+const crypto = require('crypto');
 const path = require('path');
 const express = require('express');
 const helmet = require('helmet');
@@ -10,6 +11,7 @@ const {
   generateOwnerToken,
   hashToken,
   verifyToken,
+  verifySecret,
   generateSlug,
   verifyTurnstile
 } = require('./security');
@@ -44,7 +46,7 @@ app.use(
   cors({
     origin: allowedOrigin ? [allowedOrigin] : true,
     methods: ['GET', 'POST', 'PATCH'],
-    allowedHeaders: ['Content-Type', 'X-Owner-Token']
+    allowedHeaders: ['Content-Type', 'X-Owner-Token', 'X-Letter-Token', 'X-Admin-Key']
   })
 );
 
@@ -72,6 +74,12 @@ const submitLetterLimiter = rateLimit({
   message: { error: 'Too many letters submitted. Please wait a few minutes.' }
 });
 
+const createPersonalLetterLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 60,
+  message: { error: 'Too many personalised letters created. Please try again later.' }
+});
+
 // 5. Validation Schemas
 const createVaultSchema = z.object({
   ownerName: z.string().trim().min(1).max(60),
@@ -88,7 +96,54 @@ const submitLetterSchema = z.object({
   turnstileToken: z.string().optional()
 });
 
-// 6. Serve Static Frontend
+const createPersonalLetterSchema = z.object({
+  recipientName: z.string().trim().min(1).max(60),
+  senderName: z.string().trim().min(1).max(60).optional().default('Best of 2026'),
+  body: z.string().trim().min(1).max(4000)
+});
+
+function parseVisitorCookie(cookieHeader) {
+  if (!cookieHeader) return null;
+  const parts = String(cookieHeader).split(';');
+  for (const part of parts) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key === 'mp_vid' && /^[a-f0-9-]{36}$/i.test(val)) {
+      return val;
+    }
+  }
+  return null;
+}
+
+// 6. Track Visits & Serve Static Frontend
+app.get(['/', '/index.html'], async (req, res, next) => {
+  try {
+    const purpose = String(req.get('purpose') || req.get('sec-purpose') || '').toLowerCase();
+    if (!purpose.includes('prefetch')) {
+      let vid = parseVisitorCookie(req.headers.cookie);
+      if (!vid) {
+        vid = crypto.randomUUID();
+        res.cookie('mp_vid', vid, {
+          httpOnly: true,
+          sameSite: 'lax',
+          secure: req.secure,
+          maxAge: 365 * 24 * 60 * 60 * 1000
+        });
+      }
+      await store.recordVisit(hashToken(`visitor:${vid}`));
+    }
+  } catch (err) {
+    console.error('[VISIT TRACK ERROR]', err.message);
+  }
+  next();
+});
+
+app.get('/admin', (req, res) => {
+  res.sendFile(path.join(__dirname, '..', 'public', 'admin.html'));
+});
+
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
 // ─── API ROUTES ───────────────────────────────────────────────────────────────
@@ -301,6 +356,116 @@ app.patch('/api/vaults/:slug/letters/:letterId/open', async (req, res) => {
   } catch (err) {
     console.error('[DB ERROR]', err.message);
     return res.status(500).json({ error: 'Could not update letter state.' });
+  }
+});
+
+/**
+ * POST /api/letters
+ * Saves a personalised letter and returns a unique secret access token ONCE.
+ */
+app.post('/api/letters', createPersonalLetterLimiter, async (req, res) => {
+  try {
+    const parsed = createPersonalLetterSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid letter details.', details: parsed.error.flatten() });
+    }
+
+    const slug = generateSlug(parsed.data.recipientName);
+    const accessToken = generateOwnerToken();
+    const accessTokenHash = hashToken(accessToken);
+
+    const saved = await store.createPersonalLetter({
+      slug,
+      recipientName: parsed.data.recipientName,
+      senderName: parsed.data.senderName,
+      accessTokenHash,
+      body: parsed.data.body
+    });
+
+    return res.status(201).json({
+      letter: {
+        slug: saved.slug,
+        recipientName: saved.recipient_name,
+        senderName: saved.sender_name,
+        createdAt: saved.created_at
+      },
+      accessToken
+    });
+  } catch (err) {
+    console.error('[DB ERROR]', err.message);
+    return res.status(500).json({ error: 'Failed to save personalised letter.' });
+  }
+});
+
+/**
+ * GET /api/letters/:slug
+ * PRIVATE personalised letter endpoint — requires valid X-Letter-Token header.
+ */
+app.get('/api/letters/:slug', async (req, res) => {
+  try {
+    const slug = String(req.params.slug || '').toLowerCase();
+    if (!/^[a-z0-9-]{3,40}$/.test(slug)) {
+      return res.status(400).json({ error: 'Invalid letter link.' });
+    }
+
+    const providedToken = req.header('X-Letter-Token');
+    if (!providedToken) {
+      return res.status(401).json({ error: 'Missing letter access token.' });
+    }
+
+    const letter = await store.getPersonalLetterBySlug(slug);
+    if (!letter) {
+      return res.status(404).json({ error: 'Letter not found.' });
+    }
+
+    if (!verifyToken(providedToken, letter.access_token_hash)) {
+      return res.status(403).json({ error: 'Access denied. Invalid letter link.' });
+    }
+
+    return res.json({
+      letter: {
+        slug: letter.slug,
+        recipientName: letter.recipient_name,
+        senderName: letter.sender_name,
+        body: letter.body,
+        createdAt: letter.created_at
+      }
+    });
+  } catch (err) {
+    console.error('[DB ERROR]', err.message);
+    return res.status(500).json({ error: 'Could not load letter.' });
+  }
+});
+
+/**
+ * GET /api/admin/stats
+ * Basic visitor counter for the owner's admin panel.
+ */
+app.get('/api/admin/stats', async (req, res) => {
+  try {
+    const configuredAdminKey = process.env.ADMIN_KEY;
+    const authRequired = Boolean(configuredAdminKey && configuredAdminKey !== 'change_me_admin_key');
+
+    if (authRequired) {
+      const providedKey = req.header('X-Admin-Key');
+      if (!providedKey) {
+        return res.status(401).json({ error: 'Admin key required.', authRequired: true });
+      }
+      if (!verifySecret(providedKey, configuredAdminKey)) {
+        return res.status(403).json({ error: 'Invalid admin key.', authRequired: true });
+      }
+    }
+
+    const stats = await store.getVisitorStats();
+    return res.json({
+      totalVisitors: stats.totalVisitors,
+      uniqueVisitors: stats.uniqueVisitors,
+      authRequired,
+      storage: store.mode
+    });
+  } catch (err) {
+    console.error('[ADMIN STATS ERROR]', err.message);
+    return res.status(500).json({ error: 'Could not load visitor stats.' });
   }
 });
 
