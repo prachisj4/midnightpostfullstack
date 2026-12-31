@@ -49,6 +49,7 @@
       font-size: 1.85rem;
       margin-bottom: 1.2rem;
     }
+    .hidden { display: none; }
     .stats {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -77,7 +78,6 @@
     .auth-box {
       margin-bottom: 1rem;
     }
-    .auth-box.hidden { display: none; }
     label {
       display: block;
       font-size: 0.72rem;
@@ -125,86 +125,197 @@
       font-size: 0.8rem;
       color: #5c4941;
       min-height: 1.1rem;
+      line-height: 1.45;
     }
   </style>
 </head>
 <body>
   <main class="panel">
     <div class="eyebrow">Midnight Post · Basic Admin</div>
-    <h1>Visitor Counter</h1>
+    <h1 id="page-heading">Admin Sign In</h1>
 
-    <div class="auth-box hidden" id="auth-box">
-      <label for="admin-key">Admin Key</label>
-      <input id="admin-key" type="password" placeholder="Enter ADMIN_KEY" />
-    </div>
-
-    <div class="stats">
-      <div class="stat-box">
-        <div class="stat-label">Total Visitors</div>
-        <div class="stat-value" id="total-visitors">—</div>
+    <!-- Configuration Error View (when ADMIN_KEY is missing in .env) -->
+    <section id="config-error-view" class="hidden">
+      <div class="msg" id="config-msg">Admin password (ADMIN_KEY) is not configured in .env.</div>
+      <div class="actions" style="margin-top:1rem;">
+        <a class="btn" href="/">Back to Studio</a>
       </div>
-      <div class="stat-box">
-        <div class="stat-label">Unique Visitors</div>
-        <div class="stat-value" id="unique-visitors">—</div>
+    </section>
+
+    <!-- Login View -->
+    <section id="login-view" class="hidden">
+      <form id="login-form" autocomplete="off">
+        <div class="auth-box">
+          <label for="admin-password">Admin Password</label>
+          <input
+            id="admin-password"
+            type="password"
+            autocomplete="current-password"
+            placeholder="Enter admin password"
+            required
+          />
+        </div>
+        <div class="actions">
+          <button class="btn primary" id="btn-login" type="submit">Sign In</button>
+          <a class="btn" href="/">Back to Studio</a>
+        </div>
+      </form>
+      <div class="msg" id="login-msg"></div>
+    </section>
+
+    <!-- Authenticated Dashboard View -->
+    <section id="dashboard-view" class="hidden">
+      <div class="stats">
+        <div class="stat-box">
+          <div class="stat-label">Total Visitors</div>
+          <div class="stat-value" id="total-visitors">—</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Unique Visitors</div>
+          <div class="stat-value" id="unique-visitors">—</div>
+        </div>
       </div>
-    </div>
 
-    <div class="actions">
-      <button class="btn primary" id="btn-refresh" type="button">Refresh</button>
-      <a class="btn" href="/">Back to Studio</a>
-    </div>
+      <div class="actions">
+        <button class="btn primary" id="btn-refresh" type="button">Refresh</button>
+        <button class="btn" id="btn-logout" type="button">Logout</button>
+        <a class="btn" href="/">Back to Studio</a>
+      </div>
 
-    <div class="msg" id="admin-msg"></div>
+      <div class="msg" id="admin-msg"></div>
+    </section>
   </main>
 
   <script>
+    const headingEl = document.getElementById('page-heading');
+    const configView = document.getElementById('config-error-view');
+    const configMsg = document.getElementById('config-msg');
+    const loginView = document.getElementById('login-view');
+    const loginForm = document.getElementById('login-form');
+    const passwordInput = document.getElementById('admin-password');
+    const loginMsg = document.getElementById('login-msg');
+    const dashboardView = document.getElementById('dashboard-view');
     const totalEl = document.getElementById('total-visitors');
     const uniqueEl = document.getElementById('unique-visitors');
-    const authBox = document.getElementById('auth-box');
-    const keyInput = document.getElementById('admin-key');
-    const msgEl = document.getElementById('admin-msg');
+    const adminMsg = document.getElementById('admin-msg');
 
-    async function loadStats() {
-      msgEl.textContent = '';
-      const headers = {};
-      const savedKey = keyInput.value.trim() || sessionStorage.getItem('mp_admin_key') || '';
-      if (savedKey) {
-        headers['X-Admin-Key'] = savedKey;
-        keyInput.value = savedKey;
-      }
+    function showView(viewName) {
+      configView.classList.add('hidden');
+      loginView.classList.add('hidden');
+      dashboardView.classList.add('hidden');
 
-      try {
-        const res = await fetch('/api/admin/stats', { headers });
-        const data = await res.json();
-        if (res.status === 401 || res.status === 403) {
-          authBox.classList.remove('hidden');
-          totalEl.textContent = '—';
-          uniqueEl.textContent = '—';
-          msgEl.textContent = data.error || 'Enter your admin key to view stats.';
-          return;
-        }
-        if (!res.ok) {
-          msgEl.textContent = data.error || 'Could not load visitor stats.';
-          return;
-        }
-        if (savedKey) sessionStorage.setItem('mp_admin_key', savedKey);
-        if (!data.authRequired) authBox.classList.add('hidden');
-        totalEl.textContent = String(data.totalVisitors);
-        uniqueEl.textContent = String(data.uniqueVisitors);
-        msgEl.textContent = data.authRequired
-          ? 'Protected by ADMIN_KEY.'
-          : 'Open access (set ADMIN_KEY in .env to password-protect in production).';
-      } catch {
-        msgEl.textContent = 'Failed to reach server.';
+      if (viewName === 'config') {
+        headingEl.textContent = 'Admin Unavailable';
+        configView.classList.remove('hidden');
+      } else if (viewName === 'dashboard') {
+        headingEl.textContent = 'Visitor Counter';
+        dashboardView.classList.remove('hidden');
+      } else {
+        headingEl.textContent = 'Admin Sign In';
+        loginView.classList.remove('hidden');
+        passwordInput.focus();
       }
     }
 
-    document.getElementById('btn-refresh').addEventListener('click', loadStats);
-    keyInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') loadStats();
+    async function loadStats() {
+      adminMsg.textContent = '';
+      try {
+        const res = await fetch('/api/admin/stats', { cache: 'no-store' });
+        const data = await res.json();
+        if (res.status === 503 || data.configured === false) {
+          configMsg.textContent = data.error || 'Admin password (ADMIN_KEY) is not configured in .env.';
+          showView('config');
+          return false;
+        }
+        if (res.status === 401 || res.status === 403) {
+          totalEl.textContent = '—';
+          uniqueEl.textContent = '—';
+          loginMsg.textContent = data.error || 'Please sign in to access the admin dashboard.';
+          showView('login');
+          return false;
+        }
+        if (!res.ok) {
+          adminMsg.textContent = data.error || 'Could not load visitor stats.';
+          return false;
+        }
+        totalEl.textContent = String(data.totalVisitors);
+        uniqueEl.textContent = String(data.uniqueVisitors);
+        adminMsg.textContent = 'Signed in.';
+        showView('dashboard');
+        return true;
+      } catch {
+        adminMsg.textContent = 'Failed to reach server.';
+        return false;
+      }
+    }
+
+    async function initAdmin() {
+      try {
+        const res = await fetch('/api/admin/session', { cache: 'no-store' });
+        const data = await res.json();
+        if (res.status === 503 || !data.configured) {
+          configMsg.textContent = data.error || 'Admin password (ADMIN_KEY) is not configured in .env.';
+          showView('config');
+          return;
+        }
+        if (data.authenticated) {
+          await loadStats();
+        } else {
+          showView('login');
+        }
+      } catch {
+        loginMsg.textContent = 'Failed to connect to server.';
+        showView('login');
+      }
+    }
+
+    loginForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      loginMsg.textContent = '';
+      const password = passwordInput.value;
+      passwordInput.value = '';
+      if (!password) {
+        loginMsg.textContent = 'Enter your admin password.';
+        return;
+      }
+
+      try {
+        const res = await fetch('/api/admin/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password })
+        });
+        const data = await res.json();
+        if (res.status === 503 || data.configured === false) {
+          configMsg.textContent = data.error || 'Admin password (ADMIN_KEY) is not configured in .env.';
+          showView('config');
+          return;
+        }
+        if (!res.ok) {
+          loginMsg.textContent = data.error || 'Invalid admin password.';
+          passwordInput.focus();
+          return;
+        }
+        await loadStats();
+      } catch {
+        loginMsg.textContent = 'Login failed. Please try again.';
+      }
     });
 
-    loadStats();
+    document.getElementById('btn-refresh').addEventListener('click', loadStats);
+
+    document.getElementById('btn-logout').addEventListener('click', async () => {
+      try {
+        await fetch('/api/admin/logout', { method: 'POST' });
+      } catch {}
+      totalEl.textContent = '—';
+      uniqueEl.textContent = '—';
+      adminMsg.textContent = '';
+      loginMsg.textContent = 'Signed out.';
+      showView('login');
+    });
+
+    initAdmin();
   </script>
 </body>
 </html>

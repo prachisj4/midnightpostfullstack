@@ -12,6 +12,11 @@ const {
   hashToken,
   verifyToken,
   verifySecret,
+  ADMIN_SESSION_TTL_MS,
+  getConfiguredAdminKey,
+  createAdminSessionToken,
+  verifyAdminSessionToken,
+  revokeAdminSessionToken,
   generateSlug,
   generateVaultSlug,
   generatePersonalSlug,
@@ -82,6 +87,12 @@ const createPersonalLetterLimiter = rateLimit({
   message: { error: 'Too many personalised letters created. Please try again later.' }
 });
 
+const adminLoginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  message: { error: 'Too many login attempts. Please wait a few minutes.' }
+});
+
 // 5. Validation Schemas
 const createVaultSchema = z
   .object({
@@ -109,17 +120,32 @@ const createPersonalLetterSchema = z.object({
   body: z.string().trim().min(1).max(4000)
 });
 
-function parseVisitorCookie(cookieHeader) {
+const adminLoginSchema = z.object({
+  password: z.string().min(1).max(200)
+});
+
+function parseCookie(cookieHeader, targetName) {
   if (!cookieHeader) return null;
   const parts = String(cookieHeader).split(';');
   for (const part of parts) {
     const idx = part.indexOf('=');
     if (idx === -1) continue;
     const key = part.slice(0, idx).trim();
+    if (key !== targetName) continue;
     const val = part.slice(idx + 1).trim();
-    if (key === 'mp_vid' && /^[a-f0-9-]{36}$/i.test(val)) {
+    try {
+      return decodeURIComponent(val);
+    } catch {
       return val;
     }
+  }
+  return null;
+}
+
+function parseVisitorCookie(cookieHeader) {
+  const val = parseCookie(cookieHeader, 'mp_vid');
+  if (val && /^[a-f0-9-]{36}$/i.test(val)) {
+    return val;
   }
   return null;
 }
@@ -185,7 +211,8 @@ app.get('/vault/:slug', async (req, res) => {
   res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
 });
 
-app.get('/admin', (req, res) => {
+app.get(['/admin', '/admin.html'], (req, res) => {
+  res.set('Cache-Control', 'no-store');
   res.sendFile(path.join(__dirname, '..', 'public', 'admin.html'));
 });
 
@@ -505,30 +532,121 @@ app.get('/api/letters/:slug', async (req, res) => {
   }
 });
 
+const ADMIN_COOKIE_NAME = 'mp_admin_session';
+
+function getAdminCookieOptions(req) {
+  return {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: req.secure,
+    path: '/',
+    maxAge: ADMIN_SESSION_TTL_MS
+  };
+}
+
+function getAuthenticatedAdminSession(req) {
+  const adminKey = getConfiguredAdminKey();
+  if (!adminKey) return { configured: false, session: null, adminKey: null };
+  const token = parseCookie(req.headers.cookie, ADMIN_COOKIE_NAME);
+  const session = verifyAdminSessionToken(token, adminKey);
+  return { configured: true, session, adminKey };
+}
+
+/**
+ * GET /api/admin/session
+ * Checks whether ADMIN_KEY is configured and whether the caller holds a valid session cookie.
+ */
+app.get('/api/admin/session', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const { configured, session } = getAuthenticatedAdminSession(req);
+  if (!configured) {
+    return res.status(503).json({
+      configured: false,
+      authenticated: false,
+      error: 'Admin password (ADMIN_KEY) is not configured in .env.'
+    });
+  }
+  return res.json({
+    configured: true,
+    authenticated: Boolean(session)
+  });
+});
+
+/**
+ * POST /api/admin/login
+ * Validates admin password against ADMIN_KEY and issues an HttpOnly signed session cookie.
+ */
+app.post('/api/admin/login', adminLoginLimiter, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const adminKey = getConfiguredAdminKey();
+  if (!adminKey) {
+    return res.status(503).json({
+      configured: false,
+      error: 'Admin password (ADMIN_KEY) is not configured in .env.'
+    });
+  }
+
+  const parsed = adminLoginSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Enter your admin password.' });
+  }
+
+  if (!verifySecret(parsed.data.password, adminKey)) {
+    return res.status(403).json({ error: 'Invalid admin password.' });
+  }
+
+  const sessionToken = createAdminSessionToken(adminKey);
+  res.cookie(ADMIN_COOKIE_NAME, sessionToken, getAdminCookieOptions(req));
+  return res.json({ configured: true, authenticated: true });
+});
+
+/**
+ * POST /api/admin/logout
+ * Revokes the current admin session and clears the session cookie.
+ */
+app.post('/api/admin/logout', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const adminKey = getConfiguredAdminKey();
+  const token = parseCookie(req.headers.cookie, ADMIN_COOKIE_NAME);
+  if (adminKey && token) {
+    revokeAdminSessionToken(token, adminKey);
+  }
+  res.clearCookie(ADMIN_COOKIE_NAME, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: req.secure,
+    path: '/'
+  });
+  return res.json({ authenticated: false });
+});
+
 /**
  * GET /api/admin/stats
- * Basic visitor counter for the owner's admin panel.
+ * Protected visitor counter — requires valid HttpOnly admin session cookie.
  */
 app.get('/api/admin/stats', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   try {
-    const configuredAdminKey = process.env.ADMIN_KEY;
-    const authRequired = Boolean(configuredAdminKey && configuredAdminKey !== 'change_me_admin_key');
+    const { configured, session } = getAuthenticatedAdminSession(req);
+    if (!configured) {
+      return res.status(503).json({
+        configured: false,
+        error: 'Admin password (ADMIN_KEY) is not configured in .env.'
+      });
+    }
 
-    if (authRequired) {
-      const providedKey = req.header('X-Admin-Key');
-      if (!providedKey) {
-        return res.status(401).json({ error: 'Admin key required.', authRequired: true });
-      }
-      if (!verifySecret(providedKey, configuredAdminKey)) {
-        return res.status(403).json({ error: 'Invalid admin key.', authRequired: true });
-      }
+    if (!session) {
+      return res.status(401).json({
+        configured: true,
+        authenticated: false,
+        error: 'Authentication required.'
+      });
     }
 
     const stats = await store.getVisitorStats();
     return res.json({
       totalVisitors: stats.totalVisitors,
       uniqueVisitors: stats.uniqueVisitors,
-      authRequired,
       storage: store.mode
     });
   } catch (err) {

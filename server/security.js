@@ -87,6 +87,85 @@ function generateVaultSlug(name) {
   return `${base}-${suffix}`;
 }
 
+const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const revokedAdminSessions = new Map();
+
+/**
+ * Reads ADMIN_KEY from environment, returning null if unset or placeholder.
+ */
+function getConfiguredAdminKey() {
+  const raw = String(process.env.ADMIN_KEY || '').trim();
+  if (!raw || raw === 'change_me_admin_key') return null;
+  return raw;
+}
+
+function deriveAdminSessionKey(adminKey) {
+  return crypto
+    .createHmac('sha256', TOKEN_PEPPER)
+    .update(`admin-session:${adminKey}`)
+    .digest();
+}
+
+/**
+ * Creates an HMAC-SHA256 signed admin session token (never contains ADMIN_KEY).
+ */
+function createAdminSessionToken(adminKey) {
+  const now = Date.now();
+  const payloadObj = {
+    sid: crypto.randomBytes(16).toString('hex'),
+    iat: now,
+    exp: now + ADMIN_SESSION_TTL_MS
+  };
+  const payload = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', deriveAdminSessionKey(adminKey))
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+/**
+ * Verifies an HMAC-SHA256 admin session token in constant time.
+ */
+function verifyAdminSessionToken(token, adminKey) {
+  if (!token || !adminKey || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  if (!payload || !sig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', deriveAdminSessionKey(adminKey))
+    .update(payload)
+    .digest('base64url');
+  const a = Buffer.from(sig, 'utf8');
+  const b = Buffer.from(expectedSig, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (!parsed || typeof parsed.sid !== 'string' || typeof parsed.exp !== 'number') return null;
+    if (Date.now() > parsed.exp) return null;
+    if (revokedAdminSessions.has(parsed.sid)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Revokes an admin session token on logout and prunes expired entries.
+ */
+function revokeAdminSessionToken(token, adminKey) {
+  const parsed = verifyAdminSessionToken(token, adminKey);
+  if (!parsed) return;
+  const now = Date.now();
+  for (const [sid, exp] of revokedAdminSessions.entries()) {
+    if (exp <= now) revokedAdminSessions.delete(sid);
+  }
+  revokedAdminSessions.set(parsed.sid, parsed.exp);
+}
+
 /**
  * Optional Cloudflare Turnstile verification.
  */
@@ -112,6 +191,11 @@ module.exports = {
   hashToken,
   verifyToken,
   verifySecret,
+  ADMIN_SESSION_TTL_MS,
+  getConfiguredAdminKey,
+  createAdminSessionToken,
+  verifyAdminSessionToken,
+  revokeAdminSessionToken,
   generateSlug,
   generateVaultSlug,
   generatePersonalSlug,
